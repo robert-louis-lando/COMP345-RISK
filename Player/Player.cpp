@@ -217,6 +217,12 @@ void Player::issueOrder(Deck *deck, std::vector<Player *> players)
     strategy->issueOrder(*this, deck, players);
 }
 
+// Let the active strategy choose whether to continue attacking.
+bool Player::issueNextAttack()
+{
+    return strategy->issueNextAttack(*this);
+}
+
 void Player::issueHumanOrders(Deck *deck, std::vector<Player *> players)
 {
     std::cout << "\nPlayer: " << *name << '\n';
@@ -224,38 +230,31 @@ void Player::issueHumanOrders(Deck *deck, std::vector<Player *> players)
               << "Deploy all your reinforcements:"
               << "\n";
     std::unordered_map<std::string, int> reinforcementsByTerritory;
-    int pendingDeployments = 0;
+    // Deploy orders spend the pool at execution time, so track what can still be queued.
+    int armiesLeftToDeploy = *reinforcementPool;
     std::cout << "Territories to defend: ";
     const vector<Territory *> defend = toDefend();
-    const auto printDefend = [&reinforcementsByTerritory, &defend]()
+    const auto printOwnedTerritory = [&reinforcementsByTerritory](const Territory *territory)
+    {
+        const auto pending = reinforcementsByTerritory.find(territory->getName());
+        const int armies = territory->getArmyCount() +
+            (pending == reinforcementsByTerritory.end() ? 0 : pending->second);
+        std::cout << territory->getName() << " (" << armies << ")";
+    };
+    const auto printDefend = [&printOwnedTerritory, &defend]()
     {
         for (size_t i = 0; i < defend.size(); ++i)
         {
-            if (i > 0)
-            {
-                std::cout << ", ";
-            }
-
-            const std::string territoryName = defend[i]->getName();
-            const auto reinforcement =
-                reinforcementsByTerritory.find(territoryName);
-            const int pendingReinforcements =
-                reinforcement == reinforcementsByTerritory.end()
-                    ? 0
-                    : reinforcement->second;
-
-            std::cout << territoryName
-                      << " (" << defend[i]->getArmyCount() + pendingReinforcements
-                      << ")";
+            if (i > 0) std::cout << ", ";
+            printOwnedTerritory(defend[i]);
         }
     };
 
     printDefend();
     std::cout << '\n';
-    while (*reinforcementPool - pendingDeployments > 0)
+    while (armiesLeftToDeploy > 0)
     {
-        std::cout << "Reinforcement pool: "
-                  << (*reinforcementPool - pendingDeployments) << '\n'
+        std::cout << "Armies left to deploy: " << armiesLeftToDeploy << '\n'
                   << "Enter the territory name and number of reinforcements "
                   << "to deploy (for example, Canada 3): ";
 
@@ -272,37 +271,41 @@ void Player::issueHumanOrders(Deck *deck, std::vector<Player *> players)
         if (!(command >> territoryName >> nArmies) ||
             (command >> extraInput) ||
             nArmies <= 0 ||
-            nArmies > *reinforcementPool - pendingDeployments)
+            nArmies > armiesLeftToDeploy)
         {
             std::cout << "Invalid deployment. Enter a territory and a positive "
-                      << "number no greater than the reinforcement pool.\n";
+                      << "number no greater than the armies left to deploy.\n";
             continue;
         }
         orders->add(
             new Deploy(this, territoryName, nArmies));
         reinforcementsByTerritory[territoryName] += nArmies;
-        pendingDeployments += nArmies;
+        armiesLeftToDeploy -= nArmies;
     }
 
     std::cout << "\n"
               << "Issue your advance orders:"
               << "\n";
 
-    std::cout << "Your territories: \n";
-    printDefend();
-
-    std::cout << "\nTerritories to attack: \n";
+    std::cout << "Your territory -> adjacent enemies (army counts):\n";
     const vector<Territory *> attack = toAttack();
-    for (size_t i = 0; i < attack.size(); ++i)
+    const std::unordered_set<const Territory *> targets(attack.begin(), attack.end());
+    for (const Territory *source : defend)
     {
-        if (i > 0)
+        std::cout << "  ";
+        printOwnedTerritory(source);
+        std::cout << " -> ";
+        bool hasTarget = false;
+        for (const Territory *neighbor : source->getAdjacentTerritories())
         {
-            std::cout << ", ";
+            if (targets.count(neighbor) == 0) continue;
+            if (hasTarget) std::cout << ", ";
+            std::cout << neighbor->getName() << " (" << neighbor->getArmyCount() << ")";
+            hasTarget = true;
         }
-        std::cout << attack[i]->getName()
-                  << " (" << attack[i]->getArmyCount() << ")";
+        if (!hasTarget) std::cout << "No adjacent enemies";
+        std::cout << '\n';
     }
-    std::cout << '\n';
 
     bool notDone = true;
 

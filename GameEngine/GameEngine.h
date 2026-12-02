@@ -40,7 +40,7 @@ public:
     void addPlayer(const std::string &name, const std::string &strategy);
     // does some actions before transitioning to the play phase
     void gameStart();
-    // adds each player's territory and continent-control reinforcements
+    // Adds territory and continent reinforcements after the initial deployment turn.
     void reinforcementPhase();
     // issue orders
     void issueOrdersPhase();
@@ -73,9 +73,13 @@ public:
     void setState(State *newState);
 
 private:
+    friend class Win;
+
     // private default constructor + destructor because its a singleton
     GameEngine();
     ~GameEngine();
+    // Discard the previous match without replacing the active input or logging setup.
+    void resetGame();
 
     // contains both current phase and state
     Phase *currentPhase;
@@ -90,13 +94,11 @@ private:
     // command processor to read commands from the console or from a file
     CommandProcessor *commandProcessor;
     bool running;
+    bool initialDeploymentPending = false;
 
-    
     // results table of the last tournament, saved as the tournament command's effect
     std::string *tournamentReport;
 
-    //deletes the players, gives a new deck and goes back to the Start state for a new game
-    void resetGame();
     //plays one tournament game on a map and returns the winner's name, "Draw" or "Invalid map"
     std::string playTournamentGame(const std::string &mapFile, const std::vector<std::string> &strategies,int maxTurns);
 };

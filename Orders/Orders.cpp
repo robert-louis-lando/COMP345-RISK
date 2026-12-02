@@ -2,6 +2,7 @@
 #include "../Player/Player.h"
 #include "../map/Map.h"
 #include <algorithm>
+#include <memory>
 #include <random>
 
 
@@ -381,6 +382,15 @@ ostream& operator<<(ostream& out, const Bomb& order) {
 // Blockade
 // ============================================================
 
+namespace {
+    // Created on demand and shared by blockade orders in the current match.
+    std::unique_ptr<Player> blockadeNeutralPlayer;
+}
+
+void Blockade::resetNeutralPlayer() {
+    blockadeNeutralPlayer.reset();
+}
+
 // Default constructor for Blockade
 Blockade::Blockade() : Order(), targetTerritory(new string()) {}
 
@@ -422,12 +432,13 @@ bool Blockade::validate() const {
 void Blockade::execute() {
     if (validate()) {
         if (issuer != nullptr) {
-            static Player neutral("Neutral");
+            if (!blockadeNeutralPlayer) {
+                blockadeNeutralPlayer = std::make_unique<Player>("Neutral");
+            }
             Territory *target = findTerritory(issuer, *targetTerritory);
             target->setArmyCount(target->getArmyCount() * 2);
             issuer->removeTerritory(target);
-            target->setOwner(&neutral);
-            neutral.addTerritory(target);
+            blockadeNeutralPlayer->addTerritory(target);
         }
         *executed = true;
         *effect = "Blockaded territory " + *targetTerritory;

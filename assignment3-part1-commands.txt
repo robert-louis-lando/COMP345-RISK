@@ -1,0 +1,8 @@
+loadmap maps/solar/solar.map
+validatemap
+addplayer robert Human
+addplayer alex Aggressive
+addplayer sam Benevolent
+addplayer jules Neutral
+addplayer casey Cheater
+gamestart

@@ -87,8 +87,10 @@ public:
     // return player's list of territories to attack
     std::vector<Territory *> toAttack() const;
 
-    // Issue one order and return whether another order may be issued.
+    // Let the strategy issue its initial orders for the turn.
     void issueOrder(Deck *deck, std::vector<Player *> players);
+    // Ask the strategy to queue a follow-up attack, if it has one.
+    bool issueNextAttack();
     // Human strategy's interactive implementation of the issuing phase.
     void issueHumanOrders(Deck *deck, std::vector<Player *> players);
     // Add an already constructed order to this player's execution queue.

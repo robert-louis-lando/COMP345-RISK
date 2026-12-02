@@ -201,6 +201,9 @@ class Blockade : public Order{
         // Destructor
         ~Blockade();
 
+        // Release the shared neutral owner when its match ends.
+        static void resetNeutralPlayer();
+
         // Validates the blockade order
         bool validate() const override;
 

@@ -13,6 +13,7 @@
 #include <unordered_set>
 #include <cctype>
 #include <iomanip>
+#include <memory>
 using namespace std;
 
 namespace
@@ -147,6 +148,31 @@ GameEngine::~GameEngine()
     delete commandProcessor;
     delete tournamentReport; 
 }
+
+// Start a clean match while preserving the active driver and observers.
+void GameEngine::resetGame()
+{
+    auto freshMap = std::make_unique<Map>();
+    auto freshDeck = std::make_unique<Deck>(10, 0, 10, 10, 10);
+    auto startup = std::make_unique<Startup>();
+    auto start = std::make_unique<Start>();
+
+    for (Player *player : players)
+    {
+        delete player;
+    }
+    players.clear();
+    Blockade::resetNeutralPlayer();
+    delete map;
+    map = freshMap.release();
+    delete deck;
+    deck = freshDeck.release();
+    initialDeploymentPending = false;
+    tournamentReport->clear();
+    setPhase(startup.release());
+    setState(start.release());
+}
+
 // custom output stream to display information a certain way of the game engine
 std::ostream &operator<<(std::ostream &os, const GameEngine &gameEngine)
 {
@@ -317,19 +343,27 @@ void GameEngine::gameStart()
     for (const Player *player : players)
         std::cout << "  " << *player->getName() << " - "
                   << player->getStrategy()->name() << '\n';
-    // goes through all players to assign their 50 troops and to make each player draw 2 cards
+    // Garrison every starting territory before letting strategies deploy the remaining armies.
+    constexpr int startingArmies = 50;
     for (Player *player : players)
     {
-        player->setReinforcementPool(50);
+        const auto territories = player->getTerritories();
+        for (Territory *territory : territories)
+        {
+            territory->setArmyCount(1);
+        }
+        const int stationedArmies = static_cast<int>(territories.size());
+        player->setReinforcementPool(std::max(0, startingArmies - stationedArmies));
         player->addCard(new Card(deck->draw()));
         player->addCard(new Card(deck->draw()));
-        std::cout << "Each player received 50 armies and draw 2 initial cards.\n";
         std::cout << *player;
-        std::cout << "Reinforcement pool: " << *player->getReinforcementPool() << '\n';
+        std::cout << "Starting armies placed (one per territory): " << stationedArmies << '\n'
+                  << "Reinforcement pool: " << *player->getReinforcementPool() << '\n';
     }
+    initialDeploymentPending = true;
 }
 
-// Calculate and assign reinforcements for every player.
+// Calculate and assign regular turn reinforcements after the initial deployment.
 void GameEngine::reinforcementPhase()
 {
     if (map == nullptr)
@@ -338,6 +372,13 @@ void GameEngine::reinforcementPhase()
     }
 
     std::cout << "\n--- Reinforcement phase ---\n";
+    if (initialDeploymentPending)
+    {
+        initialDeploymentPending = false;
+        std::cout << "Use the remaining starting armies this turn. Regular reinforcements begin next turn.\n";
+        return;
+    }
+
     for (Player *player : players)
     {
         if (player == nullptr)
@@ -459,7 +500,12 @@ void GameEngine::executeOrdersPhase()
             }
 
             OrdersList *orders = player->getOrders();
-            if (orders == nullptr || orders->size() == 0)
+            if (orders == nullptr)
+            {
+                continue;
+            }
+            // A strategy can queue another attack after seeing how previous orders resolved.
+            if (orders->size() == 0 && !player->issueNextAttack())
             {
                 continue;
             }
@@ -580,20 +626,6 @@ void GameEngine::playPhase(int maxTurns)
 const std::string *GameEngine::getTournamentReport() const
 {
     return tournamentReport;
-}
-
-// TOURNAMENT: Clear the previous game so a new tournament game starts from the Start state.
-void GameEngine::resetGame()
-{
-    for (Player *player : players)
-    {
-        delete player;
-    }
-    players.clear();
-    delete deck;
-    deck = new Deck(10, 0, 10, 10, 10);
-    setPhase(new Startup());
-    setState(new Start());
 }
 
 // TOURNAMENT: Play one game of the tournament automatically, going through the same states as a normal game.
@@ -1265,7 +1297,6 @@ void Win::transition(const string *command, GameEngine *gameEngine, const string
     }
     else
     {
-        gameEngine->setState(new Start());
-        gameEngine->setPhase(new Startup());
+        gameEngine->resetGame();
     }
 }

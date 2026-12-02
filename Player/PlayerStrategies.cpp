@@ -5,9 +5,44 @@
 #include "../map/Map.h"
 #include <algorithm>
 #include <iostream>
+#include <memory>
+#include <random>
 #include <unordered_set>
 
 PlayerStrategy::~PlayerStrategy() = default;
+
+// Strategies that only issue orders up front have no follow-up attacks.
+bool PlayerStrategy::issueNextAttack(Player &) { return false; }
+
+std::ostream &operator<<(std::ostream &out, const PlayerStrategy &strategy)
+{
+    return out << strategy.name();
+}
+
+std::ostream &operator<<(std::ostream &out, const HumanPlayerStrategy &strategy)
+{
+    return out << static_cast<const PlayerStrategy &>(strategy);
+}
+
+std::ostream &operator<<(std::ostream &out, const AggressivePlayerStrategy &strategy)
+{
+    return out << static_cast<const PlayerStrategy &>(strategy);
+}
+
+std::ostream &operator<<(std::ostream &out, const BenevolentPlayerStrategy &strategy)
+{
+    return out << static_cast<const PlayerStrategy &>(strategy);
+}
+
+std::ostream &operator<<(std::ostream &out, const NeutralPlayerStrategy &strategy)
+{
+    return out << static_cast<const PlayerStrategy &>(strategy);
+}
+
+std::ostream &operator<<(std::ostream &out, const CheaterPlayerStrategy &strategy)
+{
+    return out << static_cast<const PlayerStrategy &>(strategy);
+}
 
 namespace
 {
@@ -36,19 +71,42 @@ Territory *strongest(const std::vector<Territory *> &territories)
         [](const Territory *a, const Territory *b) { return a->getArmyCount() < b->getArmyCount(); });
 }
 
-// Pick the strongest territory that has an enemy neighbor. Ties keep ownership order.
-Territory *strongestFrontline(const Player &player)
+// Pick uniformly among equally good choices.
+Territory *randomTerritory(const std::vector<Territory *> &choices)
 {
-    Territory *source = nullptr;
+    if (choices.empty()) return nullptr;
+    if (choices.size() == 1) return choices.front();
+    static std::mt19937 rng(std::random_device{}());
+    return choices[std::uniform_int_distribution<std::size_t>(0, choices.size() - 1)(rng)];
+}
+
+// Prefer a strong frontline; on equal armies prefer more enemy neighbors, then break ties randomly.
+// When planning a live attack, only consider sources with spare armies and legal targets.
+Territory *strongestFrontline(const Player &player, bool attacking)
+{
+    std::vector<Territory *> best;
+    int bestArmies = -1;
+    std::size_t bestTargetCount = 0;
     for (Territory *owned : player.getTerritories())
     {
+        const int armies = owned->getArmyCount();
+        if (armies < bestArmies || (attacking && armies <= 1)) continue;
         const auto &neighbors = owned->getAdjacentTerritories();
-        if ((source == nullptr || owned->getArmyCount() > source->getArmyCount()) &&
-            std::any_of(neighbors.begin(), neighbors.end(),
-                [&player](Territory *neighbor) { return isEnemyTarget(neighbor, player); }))
-            source = owned;
+        const auto targets = static_cast<std::size_t>(std::count_if(neighbors.begin(), neighbors.end(),
+            [&player, attacking](const Territory *neighbor) {
+                return isEnemyTarget(neighbor, player) &&
+                       (!attacking || !player.isNegotiatedWith(neighbor->getOwner()));
+            }));
+        if (targets == 0) continue;
+        if (armies > bestArmies || targets > bestTargetCount)
+        {
+            best.clear();
+            bestArmies = armies;
+            bestTargetCount = targets;
+        }
+        if (targets == bestTargetCount) best.push_back(owned);
     }
-    return source;
+    return randomTerritory(best);
 }
 
 // Return the owned territory with the fewest armies, or nullptr if there are none.
@@ -81,40 +139,51 @@ const char *HumanPlayerStrategy::name() const { return "Human"; }
 
 // Make an independent copy of the aggressive strategy.
 PlayerStrategy *AggressivePlayerStrategy::clone() const { return new AggressivePlayerStrategy(*this); }
-// Reinforce the strongest frontline territory and attack only its neighbors.
+// Put the entire reinforcement pool on one frontline territory.
 void AggressivePlayerStrategy::issueOrder(Player &p, Deck *, const std::vector<Player *> &)
 {
-    Territory *source = strongestFrontline(p);
+    Territory *source = strongestFrontline(p, false);
+    if (source == nullptr) source = strongest(p.getTerritories());
+    attackingThisTurn = source != nullptr;
+    if (source != nullptr && *p.getReinforcementPool() > 0)
+    {
+        deploy(p, source);
+        std::cout << "  Aggressive: deploying all reinforcements to " << source->getName() << ".\n";
+    }
+}
+
+// Pick the next attack after the previous one resolves, so survivors can continue from captured ground.
+bool AggressivePlayerStrategy::issueNextAttack(Player &p)
+{
+    if (!attackingThisTurn) return false;
+    Territory *source = strongestFrontline(p, true);
     if (source == nullptr)
     {
-        deploy(p, strongest(p.getTerritories()));
-        return;
+        attackingThisTurn = false;
+        return false;
     }
 
-    deploy(p, source);
-    std::cout << "  Aggressive: reinforcing " << source->getName()
-              << " and attacking from it.\n";
-    int available = source->getArmyCount() + (p.getReinforcementPool() ? *p.getReinforcementPool() : 0) - 1;
-    for (Territory *target : source->getAdjacentTerritories())
-    {
-        if (available <= 0) break;
-        if (!isEnemyTarget(target, p)) continue;
-        int commitment = std::min(available, std::max(1, target->getArmyCount() * 2 + 1));
-        std::cout << "  Aggressive: advance " << commitment << " from "
-                  << source->getName() << " to " << target->getName() << ".\n";
-        p.issueOrder(new Advance(&p, source->getName(), target->getName(), commitment));
-        available -= commitment;
-    }
-}
-// List only the enemy neighbors of the strongest frontline territory.
-std::vector<Territory *> AggressivePlayerStrategy::toAttack(const Player &p) const
-{
     std::vector<Territory *> targets;
-    if (Territory *source = strongestFrontline(p))
-        for (Territory *neighbor : source->getAdjacentTerritories())
-            if (isEnemyTarget(neighbor, p)) targets.push_back(neighbor);
-    return targets;
+    for (Territory *neighbor : source->getAdjacentTerritories())
+        if (isEnemyTarget(neighbor, p) && !p.isNegotiatedWith(neighbor->getOwner()))
+            targets.push_back(neighbor);
+    const Territory *target = randomTerritory(targets);
+    const int armies = source->getArmyCount() - 1;
+    auto attack = std::make_unique<Advance>(&p, source->getName(), target->getName(), armies);
+    if (!attack->validate())
+    {
+        // Don't keep retrying an order that cannot resolve on the current board.
+        attackingThisTurn = false;
+        return false;
+    }
+    std::cout << "  Aggressive: advance " << armies << " from "
+              << source->getName() << " to " << target->getName() << ".\n";
+    p.issueOrder(attack.release());
+    return true;
 }
+
+// List enemy neighbors of all owned territories as potential attack targets.
+std::vector<Territory *> AggressivePlayerStrategy::toAttack(const Player &p) const { return adjacentEnemies(p); }
 // Prioritize stronger territories when returning defense targets
 std::vector<Territory *> AggressivePlayerStrategy::toDefend(const Player &p) const
 {
